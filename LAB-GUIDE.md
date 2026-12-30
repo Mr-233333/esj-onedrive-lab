@@ -1,4 +1,4 @@
-# ESJ Helper 2.8.0 — OneDrive 兼容性实验 v0.1.0
+# ESJ Helper 2.8.0 — OneDrive 兼容性实验 v0.1.1
 
 **这是独立诊断包，不替换正式 ESJ Helper，不需要自建服务器。** 适用于 Android Via 与 iPadOS Safari + Userscripts；浏览器直开 Pages 也能测试核心 OAuth 和文件传输。先在两端各跑一次，导出 JSON 发回，暂不开发生产版同步模块。
 
@@ -71,7 +71,7 @@ https://mr-233333.github.io/esj-onedrive-lab/
 | ESJ 页面 → 授权页 | iframe postMessage 来源/窗口/随机标记，测试 iframe storage 与顶层 storage 是否相通；另用明确无效的合成 bearer 测 ESJ→Graph CORS（看到 401 仅代表 HTTP 响应能返回） |
 | 初次授权 | OAuth Authorization Code + PKCE S256、state 验证、真实 Microsoft token endpoint 交换 |
 | 应用文件夹 | 只用委托 AppFolder 权限访问 /me/drive/special/approot |
-| 页面重载 | 自动刷新一次，检查当前标签页的 sessionStorage 事务状态是否恢复 |
+| 页面重载 | 自动刷新一次，检查当前标签页的 sessionStorage 事务状态是否恢复；若 OAuth 回调已发生上下文切换，则跳过强制刷新，继续令牌刷新和文件测试 |
 | 刷新令牌 | 连续两次**真实** refresh_token grant 请求，各自通过 Graph 读取验证 |
 | JSON | 创建、下载、校验 SHA-256，再同名覆盖、再次下载，验证同个 item |
 | TXT/EPUB/ZIP | 真实文件格式；原生 fetch/XHR，真实 OneDrive PUT，下载回读并比较大小和 SHA-256 |
@@ -88,16 +88,16 @@ Graph 单请求上传文档上限为 250 MB；本实验不做分片、断点续�
 
 ## 6. 安全界限与结果解读
 
-- 测试所用 client ID 可以公开。OAuth access token、refresh token 与 PKCE verifier 只在你控制的 Pages 页的内存/当前标签页 sessionStorage 内处理；没有传给 ESJ 页面，不放入 URL fragment、日志、报告或仓库。OAuth 标准的短时授权码仅走 callback query，并立即移除 query。不使用 Client Secret，不依赖第三方 CDN。
+- 测试所用 client ID 可以公开。OAuth access token、refresh token 只在你控制的 Pages 页的内存/当前标签页 sessionStorage 内处理；v0.1.1 为 Via 回调丢失 sessionStorage 增加了临时 PKCE 事务备份（仅事务、随机 verifier 和脱敏进度，不含令牌）。备份按随机 state 定位，30 分钟内有效，回调时消费并删除，过期项在下次访问时清理；没有传给 ESJ 页面，不放入 URL fragment、日志、报告或仓库。OAuth 标准的短时授权码仅走 callback query，并立即移除 query。不使用 Client Secret，不依赖第三方 CDN。
 - Pages 同一用户的不同仓库可能共享 origin；只在自己控制且可信的 Pages 域名部署实验，不要把未知项目或第三方脚本混入网页。默认结束时清除令牌；可撤销微软账户中该实验应用的授权。
 - ESJ 脚本不持有真实令牌。ESJ→Graph 的无效 bearer 探针、iframe 的非敏感 storage/message 探针、Pages 上真实传输是**不同的测试**。即便全部 PASS，仍不能宣称已验证在 Via/Safari ESJ 原站中安全持有真实令牌或后台无感同步；这正是后续正式接入需要依据报告决定的部分。
 - 原生 fetch/XHR 是本轮选择；未在 ESJ 页用 GM_xmlhttpRequest 携带真实 token，以免沙箱不可靠时暴露令牌。本实验不假设 Via 或 Safari 拥有可靠的跨域安全 GM 存储。
 - 失败会记录 HTTP 状态、有限的错误类别，不记录原始响应、私人账号、drive/item ID、下载签名 URL、client ID、文件内容。报告含浏览器 UA、测试时间、生成的合成数据 SHA-256。已通过的用例不会因另一个用例失败而变成 PASS。
 - 仅会写入自己新建的实验应用目录，合成文件名字以 esj-lab- 开头。关闭标签页/网断等可能导致遗留；如果清理失败，可在 OneDrive 的 Apps/ESJ Helper Lab 检查本次产生的合成文件并自行删除，不要删除其他用户文件。
-- 如果认证过程中中断，重新打开测试页并重新开始即可。如果报告存在但跨页会话丢失，界面会显式标记失败，允许导出。
+- 如果认证过程中中断，重新打开测试页并重新开始即可。若跨页会话丢失，先尝试一次性临时事务恢复；报告仍显式记录原会话失败，不把恢复当成原生存储成功。
 - STOP 会中止本轮可中止的请求，并尽力清理；下载或清理系统异常时可能留下合成文件。
 - 错误 AADSTS50011：重定向 URI 不匹配；若看到跨域/SPA 类型错误，核对 Authentication 平台为 SPA；invalid_scope/403：检查委托 AppFolder 权限，不扩大授权。
-- 这只是 v0.1.0 的真机实验包。已用 Node 模拟真实流程及错误分支，未在真实微软账号或 Via / Safari 上跑完。后续以报告为准。
+- 这只是 v0.1.1 的真机实验包。已用 Node 模拟真实流程、Via 式会话丢失及错误分支，未在真实微软账号或 Via / Safari 上跑完。后续以报告为准。
 
 ## 官方参考
 - https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app
