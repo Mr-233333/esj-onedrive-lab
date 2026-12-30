@@ -1,7 +1,7 @@
-/* ESJ Helper OneDrive lab 0.1.0. No runtime dependencies. */
+/* ESJ Helper OneDrive lab 0.1.1. No runtime dependencies. */
 (function(global){
 'use strict';
-const VERSION='0.1.0', P='esj-od-lab-v01:', GRAPH='https://graph.microsoft.com/v1.0', AUTH='https://login.microsoftonline.com/consumers/oauth2/v2.0', SCOPE='https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access';
+const VERSION='0.1.1', P='esj-od-lab-v01:', GRAPH='https://graph.microsoft.com/v1.0', AUTH='https://login.microsoftonline.com/consumers/oauth2/v2.0', SCOPE='https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access';
 const enc=new TextEncoder(), MiB=1024*1024;
 const isGuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x);
 const safeCode=x=>typeof x==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(x)?x:'unknown';
@@ -111,7 +111,27 @@ if(global.top!==global.self){
   if($('app'))$('app').hidden=true;return;
 }
 const store={get(k){try{return JSON.parse(sessionStorage.getItem(P+k)||'null');}catch(_){return null;}},set(k,v){sessionStorage.setItem(P+k,JSON.stringify(v));},del(k){try{sessionStorage.removeItem(P+k);}catch(_){}}};
-function saveLocal(k,v){try{localStorage.setItem(P+k,JSON.stringify(v));}catch(_){}}
+function saveLocal(k,v){try{localStorage.setItem(P+k,JSON.stringify(v));return true;}catch(_){return false;}}
+function delLocal(k){try{localStorage.removeItem(P+k);}catch(_){}}
+const isRandom=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
+const pendingKey=x=>isRandom(x)?'pending:'+x:null;
+function purgePending(){
+ try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(!k||!k.startsWith(P+'pending:'))continue;
+ const x=k.slice((P+'pending:').length),v=loadLocal(k.slice(P.length));
+ if(!isRandom(x)||!v||!verifyState(x,v.txn))localStorage.removeItem(k);
+ }}catch(_){}
+}
+function takePending(x){
+ const k=pendingKey(x);if(!k)return null;
+ const v=loadLocal(k);delLocal(k);return v;
+}
+function discardPending(x){const k=pendingKey(x);if(k)delLocal(k);}
+function validPending(v,x,redirect){
+ return !!v&&verifyState(x,v.txn)&&isRandom(v.txn.verifier)&&isGuid(v.txn.client)
+   &&v.txn.redirect===redirect&&['first','quiet_after_suite','followup'].includes(v.txn.mode)
+   &&v.run&&v.run.client===v.txn.client&&v.run.phase==='waiting_callback'
+   &&v.run.report&&Array.isArray(v.run.report.results);
+}
 function loadLocal(k){try{return JSON.parse(localStorage.getItem(P+k)||'null');}catch(_){return null;}}
 const redirect=location.origin+location.pathname;
 let state=store.get('run'),report=state&&state.report||loadLocal('lastReport')||null,token=store.get('token'),busy=false,stop=false,controller=null,wake=null;
@@ -129,7 +149,7 @@ async function runCase(name,fn){const t=performance.now();label('正在执行：
  try{const out=await fn();add(name,'PASS',out||{},performance.now()-t);return out||{};}catch(e){add(name,'FAIL',safeFailure(e),performance.now()-t);return null;}
 }
 function saveToken(t){token=t;store.set('token',t);}
-function clearToken(){token=null;store.del('token');store.del('txn');}
+function clearToken(){const txn=store.get('txn');if(txn)discardPending(txn.state);token=null;store.del('token');store.del('txn');}
 async function lock(){if(!busy)return;try{if(navigator.wakeLock&&!document.hidden&&(!wake||wake.released)){wake=await navigator.wakeLock.request('screen');$('wake').textContent='屏幕常亮：已申请';}else if(!navigator.wakeLock)$('wake').textContent='屏幕常亮：不支持，请手动延长锁屏时间';}catch(_){$('wake').textContent='屏幕常亮：系统拒绝；测试仍可继续';}}
 function setBusy(on){busy=on;if(on){stop=false;controller=new AbortController();lock();}else{if(wake)wake.release().catch(()=>{});wake=null;$('wake').textContent='屏幕常亮：已释放';}render();}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&busy)lock();});
@@ -145,19 +165,47 @@ function newReport(){
 }
 async function beginAuth(mode,quiet){
  if(!state||!isGuid(state.client))throw err('client_id_invalid');const p=await pkce();
- store.set('txn',{state:p.state,verifier:p.verifier,started:Date.now(),client:state.client,redirect,mode,quiet});
- state.phase='waiting_callback';persist();location.assign(authorizeURL(state.client,redirect,p,quiet));
+ const previous=store.get('txn');if(previous)discardPending(previous.state);
+ purgePending();
+ const txn={state:p.state,verifier:p.verifier,started:Date.now(),client:state.client,redirect,mode,quiet};
+ store.set('txn',txn);state.phase='waiting_callback';persist();
+ // A short-lived, one-time PKCE transaction only. Never store access/refresh tokens here.
+ const key=pendingKey(txn.state);
+ if(!saveLocal(key,{txn,run:{client:state.client,large:!!state.large,retain:!!state.retain,phase:'waiting_callback',report}})){
+   add('跨上下文授权备用恢复','INFO',{available:false,reason:'local_storage_unavailable'});
+ }
+ location.assign(authorizeURL(state.client,redirect,p,quiet));
 }
 function finish(text){
  state.phase='done';report.finishedAt=new Date().toISOString();
- if(!state.retain)clearToken();persist();setBusy(false);label(text+(state.retain?' · 已保留本标签页凭据供复测。':' · 本页测试凭据已清除。'));
+ if(!state.retain)clearToken();persist();setBusy(false);label(text+(state.retain&&token?' · 已保留本标签页凭据供复测。':' · 本页没有保留测试凭据。'));
 }
 async function rootCheck(){const r=await graph('/me/drive/special/approot',token.access,{},45000,signal());if(typeof r.data.id!=='string'||!r.data.folder)throw err('approot_invalid');return r.data.id;}
 async function callback(params){
- const txn=store.get('txn');store.del('txn');
- if(!state||!report){report=report||newReport();report.results.push({test:'OAuth 回调会话恢复',status:'FAIL',at:new Date().toISOString(),detail:{reason:'session_storage_missing'}});saveLocal('lastReport',report);render();label('未找到本标签页的授权事务，请导出报告后重新开始。');return;}
+ const got=params.get('state');let txn=store.get('txn'),recovered=false;
+ const backup=takePending(got);store.del('txn');
+ if(txn&&!verifyState(got,txn)){
+   discardPending(txn.state);
+   if(state&&report){setBusy(true);add('OAuth state / PKCE 回调','FAIL',{reason:'state_missing_mismatch_or_expired'});finish('授权回调校验失败');return;}
+   txn=null;
+ }
+ if(!txn||!state||!state.report){
+   if(validPending(backup,got,redirect)){
+     txn=backup.txn;state=backup.run;report=state.report;recovered=true;
+     // Never reuse a token from an unrelated tab/session.
+     token=null;store.del('token');persist();
+     $('client').value=state.client;$('large').checked=state.large;$('retain').checked=state.retain;
+   }else{
+     report=report||newReport();report.results.push({test:'OAuth 回调会话恢复',status:'FAIL',at:new Date().toISOString(),detail:{reason:'session_storage_missing_or_no_valid_backup'}});
+     saveLocal('lastReport',report);render();label('授权事务已丢失或失效，请导出报告后重新开始。');return;
+   }
+ }
  setBusy(true);
- if(!verifyState(params.get('state'),txn)||txn.client!==state.client||txn.redirect!==redirect){add('OAuth state / PKCE 回调','FAIL',{reason:'state_missing_mismatch_or_expired'});finish('授权回调校验失败');return;}
+ if(!verifyState(got,txn)||txn.client!==state.client||txn.redirect!==redirect){add('OAuth state / PKCE 回调','FAIL',{reason:'state_missing_mismatch_or_expired'});finish('授权回调校验失败');return;}
+ if(recovered){
+   add('OAuth 回调会话恢复','FAIL',{reason:'session_storage_missing'});
+   add('短时 PKCE 事务备用恢复','PASS',{oneTime:true,containsTokens:false});
+ }else add('OAuth 回调会话恢复','PASS',{source:'session_storage'});
  add('OAuth state 回调校验','PASS',{mode:txn.mode});
  if(params.has('error')){
    add(txn.quiet?'顶层无交互重新认证':'首次微软授权',txn.quiet?'NEEDS_USER':'FAIL',{oauthError:safeCode(params.get('error')),mode:txn.mode});
@@ -172,6 +220,7 @@ async function callback(params){
  if(txn.mode==='first'){
    const root=await runCase('仅 AppFolder 权限访问',async()=>{await rootCheck();return {access:'app_folder_only_requested'};});
    if(!root){finish('专属文件夹访问失败，没有请求扩大权限');return;}
+   if(recovered){await afterReload(false);return;}
    state.phase='reload_probe';persist();label('正在自动刷新页面，验证凭据与进度能否恢复…');location.reload();return;
  }
  await runCase('重新认证后 Graph 可用性',async()=>{await rootCheck();return {authenticated:true};});
@@ -224,9 +273,10 @@ async function fileSuite(){
    add('本轮合成文件清理',fails?'FAIL':'PASS',{generatedNames:names.size,removedOrAbsent:gone,failed:fails});
  }
 }
-async function afterReload(){
+async function afterReload(reloadVerified=true){
  setBusy(true);if(!token||!token.access){add('跨刷新后凭据恢复','FAIL',{reason:'session_storage_lost'});finish('自动续跑失败，请直接重新开始');return;}
- add('跨刷新后凭据与进度恢复','PASS',{refreshTokenPresent:!!token.refresh});
+ if(reloadVerified)add('跨刷新后凭据与进度恢复','PASS',{refreshTokenPresent:!!token.refresh});
+ else add('跨刷新后凭据与进度恢复','SKIP',{reason:'callback_context_changed_continue_without_reload'});
  const ok=await forceRefresh('强制使用真实刷新令牌（第 1 次）');
  if(ok){await runCase('刷新后 Graph 访问',async()=>{await rootCheck();return {authenticated:true};});const second=await forceRefresh('再次真实刷新（第 2 次）');if(second)await runCase('再次刷新后 Graph 访问',async()=>{await rootCheck();return {authenticated:true};});}
  else add('刷新后 API 验证','SKIP',{reason:'refresh_not_verified'});
@@ -258,6 +308,7 @@ async function start(){
  try{await beginAuth('first',false);}catch(e){add('启动 OAuth','FAIL',safeFailure(e));finish('启动失败');}
 }
 async function init(){
+ purgePending();
  $('redirect').textContent=redirect;$('client').value=state&&state.client||loadLocal('client')||'';if(state){$('large').checked=state.large;$('retain').checked=state.retain;}
  $('start').onclick=()=>start().catch(()=>label('启动异常，请导出已有报告。'));$('stop').onclick=()=>{stop=true;if(controller)controller.abort();label('正在停止并清理…');};$('resume').onclick=()=>followup().catch(()=>label('复测异常，请导出已有报告。'));$('export').onclick=exportReport;$('copy').onclick=copyReport;
  $('clear').onclick=()=>{clearToken();if(state){state.retain=false;persist();}$('retain').checked=false;label('测试令牌已清除，脱敏报告保留。');};
