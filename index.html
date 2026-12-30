@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="esj-onedrive-lab" content="0.1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https:; img-src 'none'; form-action 'none'; base-uri 'none'">
+<title>ESJ Helper · OneDrive Lab</title>
+<style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
+*{box-sizing:border-box} body{max-width:760px;margin:0 auto;padding:20px 16px 36px;background:Canvas;color:CanvasText}
+h1{font-size:24px;margin:0 0 4px} h2{font-size:16px;margin:0 0 8px} p{margin:6px 0 12px}
+small,.muted{opacity:.78} section{border:1px solid #8a8a8a80;border-radius:12px;padding:14px;margin:14px 0}
+label{display:block;margin:12px 0;font-size:15px}input[type=text]{width:100%;padding:10px;font:inherit;border:1px solid #888;border-radius:8px;margin-top:4px}
+input[type=checkbox]{width:18px;height:18px;vertical-align:middle}button{font:inherit;padding:11px 14px;min-height:44px;border:1px solid #888;border-radius:9px;background:ButtonFace;color:ButtonText}
+button:disabled{opacity:.5}button.primary{background:#0769bb;color:white;border-color:#0769bb;font-weight:600}.buttons{display:flex;gap:8px;flex-wrap:wrap}
+#progress{font-size:20px;font-weight:700}#status{overflow-wrap:anywhere}#log{list-style:none;padding:0;max-height:360px;overflow:auto;margin:8px 0}
+#log li{border-top:1px solid #8885;padding:8px 0;overflow-wrap:anywhere;font-size:14px}
+.pass{color:#17834d}.fail{color:#d34b45}.skip{color:#ad7920}pre,textarea{width:100%;white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace}
+#reportText{min-height:160px} code{word-break:break-all} [hidden]{display:none!important}
+</style>
+<script defer src="./lab.js"></script>
+</head>
+<body>
+<main id="app">
+<h1>OneDrive 全自动实验 v0.1.0</h1>
+<p class="muted">ESJ Helper 2.8.0 · 原生浏览器 API · 不上传真实小说</p>
+<section id="setup">
+<h2>一次配置</h2>
+<label>应用程序（客户端）ID<input id="client" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<p>本页重定向 URI：<code id="redirect"></code></p>
+<label><input id="large" type="checkbox"> 加测 64 MiB ZIP（默认测 16 MiB）</label>
+<label><input id="retain" type="checkbox"> 完成后仅在本标签页保留测试凭据，供 24 小时后复测</label>
+<p class="muted">关闭保留选项会在测试结束后清除本页令牌，不影响微软账号登录状态。实验仅访问应用专属文件夹。</p>
+<button id="start" class="primary">连接 OneDrive 并开始全自动测试</button>
+</section>
+<section>
+<h2>测试进度</h2>
+<div id="progress">等待开始</div>
+<p id="status" aria-live="polite">完成微软登录后自动回到这里继续。</p>
+<p id="wake" class="muted">屏幕常亮：待启动</p>
+<ul id="log"></ul>
+<div class="buttons">
+<button id="stop" disabled>停止（尝试清理）</button>
+<button id="resume" hidden class="primary">续期复测 / 恢复授权</button>
+<button id="export">导出 JSON</button>
+<button id="copy">复制 JSON</button>
+<button id="clear">清除测试凭据</button>
+</div>
+<textarea id="reportText" readonly hidden aria-label="脱敏报告"></textarea>
+</section>
+<p class="muted">仅使用合成 TXT、JSON、有效 EPUB 和 ZIP。测试产生的文件会尽量自动删除；不读取、不上传真实小说、不修改 ESJ 阅读记录。正常流程无须重复点击。</p>
+</main>
+</body>
+</html>
