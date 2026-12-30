@@ -1,4 +1,4 @@
-# ESJ Helper 2.8.0 — OneDrive 兼容性实验 v0.1.1
+# ESJ Helper 2.8.0 — OneDrive 兼容性实验 v0.1.2
 
 **这是独立诊断包，不替换正式 ESJ Helper，不需要自建服务器。** 适用于 Android Via 与 iPadOS Safari + Userscripts；浏览器直开 Pages 也能测试核心 OAuth 和文件传输。先在两端各跑一次，导出 JSON 发回，暂不开发生产版同步模块。
 
@@ -78,7 +78,7 @@ https://mr-233333.github.io/esj-onedrive-lab/
 | 清理 | 仅删除本次随机生成名的实验文件，记录失败数量 |
 | 顶层 SSO | 自动再次走授权码流程，prompt=none，不伪造令牌失效；成功则验证新令牌能够调用 Graph |
 
-Graph 单请求上传文档上限为 250 MB；本实验不做分片、断点续传、真实书籍上传或压力测试。文件下载通过 Graph 提供的临时下载地址执行，不携带 Graph bearer，也不记录该地址。
+Graph 单请求上传文档上限为 250 MB；本实验不做分片、断点续传、真实书籍上传或压力测试。文件下载通过 Graph 提供的临时下载地址执行，不携带 Graph bearer，也不记录该地址。v0.1.2 将上传响应与 SHA-256 回读分开计分；依次尝试官方 select（无 $）、完整 item 元数据、生成文件的路径元数据，只在缺少独立读取链接时尝试上传响应自带的链接，并标记该方式不代表跨端同步可读。报告仅包含方式、字段状态和 HTTP 状态，不含签名链接或 item ID。
 
 ### 真实 24 小时后复测（可选）
 
@@ -97,7 +97,7 @@ Graph 单请求上传文档上限为 250 MB；本实验不做分片、断点续�
 - 如果认证过程中中断，重新打开测试页并重新开始即可。若跨页会话丢失，先尝试一次性临时事务恢复；报告仍显式记录原会话失败，不把恢复当成原生存储成功。
 - STOP 会中止本轮可中止的请求，并尽力清理；下载或清理系统异常时可能留下合成文件。
 - 错误 AADSTS50011：重定向 URI 不匹配；若看到跨域/SPA 类型错误，核对 Authentication 平台为 SPA；invalid_scope/403：检查委托 AppFolder 权限，不扩大授权。
-- 这只是 v0.1.1 的真机实验包。已用 Node 模拟真实流程、Via 式会话丢失及错误分支，未在真实微软账号或 Via / Safari 上跑完。后续以报告为准。
+- 这只是 v0.1.2 的真机实验包。已用 Node 模拟真实流程、Via 式会话丢失及错误分支，未在真实微软账号或 Via / Safari 上跑完。后续以报告为准。
 
 ## 官方参考
 - https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app
