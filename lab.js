@@ -1,7 +1,7 @@
-/* ESJ Helper OneDrive lab 0.1.1. No runtime dependencies. */
+/* ESJ Helper OneDrive lab 0.1.2. No runtime dependencies. */
 (function(global){
 'use strict';
-const VERSION='0.1.1', P='esj-od-lab-v01:', GRAPH='https://graph.microsoft.com/v1.0', AUTH='https://login.microsoftonline.com/consumers/oauth2/v2.0', SCOPE='https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access';
+const VERSION='0.1.2', P='esj-od-lab-v01:', GRAPH='https://graph.microsoft.com/v1.0', AUTH='https://login.microsoftonline.com/consumers/oauth2/v2.0', SCOPE='https://graph.microsoft.com/Files.ReadWrite.AppFolder offline_access';
 const enc=new TextEncoder(), MiB=1024*1024;
 const isGuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(x);
 const safeCode=x=>typeof x==='string'&&/^[a-z0-9_.-]{1,80}$/i.test(x)?x:'unknown';
@@ -11,7 +11,7 @@ const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
 async function hash(data){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join('');}
 async function pkce(){const verifier=random();return {verifier,challenge:b64(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(verifier)))),state:random()};}
 function verifyState(got,txn){return typeof got==='string'&&!!txn&&got===txn.state&&Date.now()-txn.started<30*60*1000&&Date.now()>=txn.started-5000;}
-function safeFailure(e){return {kind:safeCode(e&&e.kind||'unexpected'),http:Number(e&&e.status)||0,code:safeCode(e&&e.code||'unknown')};}
+function safeFailure(e){return {kind:safeCode(e&&e.kind||'unexpected'),http:Number(e&&e.status)||0,code:safeCode(e&&e.code||'unknown'),...(e&&e.stage?{stage:safeCode(e.stage)}:{}),...(e&&Array.isArray(e.attempts)?{downloadURLAttempts:e.attempts.map(x=>({source:safeCode(x.source),result:safeCode(x.result),http:Number(x.http)||0}))}:{})};}
 function validateToken(body,old){
   if(!body||typeof body.access_token!=='string'||!body.access_token||!Number.isFinite(Number(body.expires_in))||Number(body.expires_in)<=0)throw err('token_response_invalid');
   if(body.scope&&!/(?:^|[ /])Files\.ReadWrite\.AppFolder(?:\s|$)/i.test(body.scope))throw err('appfolder_scope_missing');
@@ -88,14 +88,55 @@ function xhrUpload(url,token,blob,ms,signal,onProgress){
 }
 async function exchange(client,redirect,extra,old,signal){const response=await fetchTimed(AUTH+'/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:tokenForm(client,redirect,extra),redirect:'error'},45000,signal);return validateToken(response.data,old);}
 async function graph(path,token,options={},ms=45000,signal){if(!path.startsWith('/me/drive/'))throw err('unsafe_graph_path');return fetchTimed(GRAPH+path,Object.assign({},options,{headers:Object.assign({},options.headers,{'Authorization':'Bearer '+token}),redirect:'error'}),ms,signal);}
-function safeDownloadURL(value){try{const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password)throw 0;return u.href;}catch(_){throw err('invalid_download_url');}}
-async function readBack(id,token,blob,signal){
- const r=await graph(itemPath(id)+'?$select=id,size,@microsoft.graph.downloadUrl',token,{},45000,signal);
- const url=safeDownloadURL(r.data['@microsoft.graph.downloadUrl']);
- const bytes=(await fetchTimed(url,{result:'bytes',redirect:'follow'},180000,signal)).data;
+function safeDownloadURL(value){try{if(typeof value!=='string'||!value.trim())throw 0;const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password)throw 0;return u.href;}catch(_){throw err('invalid_download_url');}}
+function inspectDownloadURL(item){
+ let result='missing';
+ for(const key of ['@microsoft.graph.downloadUrl','@content.downloadUrl']){
+   if(!item||!Object.prototype.hasOwnProperty.call(item,key))continue;
+   const x=item[key];if(x==null||x===''){result='empty';continue;}
+   if(typeof x!=='string'){result='non_string';continue;}
+   try{return {url:safeDownloadURL(x),result:key==='@microsoft.graph.downloadUrl'?'graph_annotation':'content_annotation'};}catch(_){result='invalid_or_non_https';}
+ }
+ return {result};
+}
+async function readBack(id,token,blob,signal,options={}){
+ const attempts=[];let selected=null,source=null;
+ // The documentation uses select (without $). Try unprojected metadata and
+ // the generated file's path if the annotation is omitted from that response.
+ const candidates=[
+  ['documented_select',itemPath(id)+'?select=id,@microsoft.graph.downloadUrl'],
+  ['unprojected_item',itemPath(id)],
+  ...(options.path?[['unprojected_path',options.path]]:[])
+ ];
+ for(const [strategy,path] of candidates){
+   let r;
+   try{r=await graph(path,token,{},45000,signal);}
+   catch(e){
+     attempts.push({source:strategy,result:safeCode(e.kind),http:e.status||0});
+     if(e.status===400||e.status===404)continue;
+     Object.assign(e,{stage:'download_url_lookup',attempts});throw e;
+   }
+   if(!r.data||r.data.id!==id){
+     attempts.push({source:strategy,result:'item_id_mismatch',http:r.status});
+     if(!r.data||!r.data.id)continue;
+     throw Object.assign(err('download_item_id_mismatch'),{stage:'download_url_lookup',attempts});
+   }
+   const found=inspectDownloadURL(r.data);attempts.push({source:strategy,result:found.result,http:r.status});
+   if(found.url){selected=found.url;source=strategy;break;}
+ }
+ // An upload response may itself contain a short-lived link. This can verify
+ // the bytes, but is explicitly NOT proof that a later device can retrieve them.
+ if(!selected&&options.uploadedItem&&options.uploadedItem.id===id){
+   const found=inspectDownloadURL(options.uploadedItem);attempts.push({source:'upload_response',result:found.result,http:0});
+   if(found.url){selected=found.url;source='upload_response';}
+ }
+ if(!selected)throw Object.assign(err('download_url_unavailable',0,'no_safe_annotation'),{stage:'download_url_lookup',attempts});
+ let bytes;
+ try{bytes=(await fetchTimed(selected,{result:'bytes',redirect:'follow'},180000,signal)).data;}
+ catch(e){Object.assign(e,{stage:'download_bytes',attempts});throw e;}
  const expected=await hash(await blob.arrayBuffer()),actual=await hash(bytes);
- if(bytes.byteLength!==blob.size||actual!==expected)throw err('integrity_mismatch');
- return {bytes:bytes.byteLength,sha256:actual};
+ if(bytes.byteLength!==blob.size||actual!==expected)throw Object.assign(err('integrity_mismatch'),{stage:'sha256',attempts});
+ return {bytes:bytes.byteLength,sha256:actual,downloadURLSource:source,standaloneLookup:source!=='upload_response',downloadURLAttempts:attempts};
 }
 const api={VERSION,SCOPE,AUTH,GRAPH,isGuid,pkce,verifyState,validateToken,tokenForm,authorizeURL,itemPath,filePath,zip,epub,zipFixture,jsonFixture,txtFixture,crc32,hash,exchange,graph,readBack,safeFailure,safeDownloadURL,fetchTimed};
 if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
@@ -239,21 +280,35 @@ async function fileSuite(){
  if(!found)return;
  const prefix='esj-lab-'+Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>x.toString(16).padStart(2,'0')).join('');
  const names=new Set();const ids=new Map();
- async function put(name,blob,method='fetch'){
-   names.add(name);const path=filePath(root,name),start=performance.now();
-   const r=method==='xhr'?await xhrUpload(GRAPH+path+'/content',token.access,blob,180000,signal(),(done,total)=>label('XHR 上传 '+Math.round(done/total*100)+'%')):await graph(path+'/content',token.access,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob},180000,signal());
-   if(!r.data||typeof r.data.id!=='string')throw err('upload_response_invalid');
-   const uploadMs=Math.round(performance.now()-start);ids.set(name,r.data.id);
-   const readStart=performance.now(),check=await readBack(r.data.id,token.access,blob,signal());
-   return {...check,method,uploadMs,downloadAndVerifyMs:Math.round(performance.now()-readStart)};
+ async function put(name,blob,method,testName,previousId=null){
+   names.add(name);const path=filePath(root,name);let item,uploadMs;
+   const uploaded=await runCase(testName+' · 上传确认',async()=>{
+     const start=performance.now();
+     const r=method==='xhr'?await xhrUpload(GRAPH+path+'/content',token.access,blob,180000,signal(),(done,total)=>label('XHR 上传 '+Math.round(done/total*100)+'%')):await graph(path+'/content',token.access,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob},180000,signal());
+     if(!r.data||typeof r.data.id!=='string'||!r.data.id)throw err('upload_response_invalid');
+     uploadMs=Math.round(performance.now()-start);item=r.data;ids.set(name,item.id);
+     const reported=typeof item.size==='number'&&Number.isFinite(item.size)?item.size:null;
+     return {method,http:r.status,expectedBytes:blob.size,reportedBytes:reported,sizeMatches:reported===null?null:reported===blob.size,uploadMs,...(previousId==null?{}:{sameItem:item.id===previousId})};
+   });
+   if(!uploaded){add(testName,'SKIP',{reason:'upload_not_confirmed'});return null;}
+   const verified=await runCase(testName,async()=>{
+     if(previousId!=null&&item.id!==previousId)throw err('overwrite_id_changed');
+     const readStart=performance.now(),check=await readBack(item.id,token.access,blob,signal(),{path,uploadedItem:item});
+     return {...check,method,uploadMs,downloadAndVerifyMs:Math.round(performance.now()-readStart),...(previousId==null?{}:{sameItem:true})};
+   });
+   if(name.endsWith('-sync.json')&&verified&&!verified.standaloneLookup)
+     add('JSON 独立读取','FAIL',{reason:'only_upload_response_link_available'});
+   return {id:item.id,verified:!!verified};
  }
  async function fixture(labelText,extension,make,method='fetch'){
-   let blob;return runCase(labelText,async()=>{blob=make();return put(prefix+'-'+extension+'.'+extension.split('-').pop(),blob,method);});
+   if(stop){add(labelText,'SKIP',{reason:'stopped'});return;}
+   let blob;try{blob=make();}catch(e){add(labelText,'FAIL',safeFailure(e));return;}
+   return put(prefix+'-'+extension+'.'+extension.split('-').pop(),blob,method,labelText);
  }
  try{
-   const name=prefix+'-sync.json';let id;
-   const first=await runCase('JSON 创建 / 下载 / SHA-256',async()=>{const out=await put(name,jsonFixture(1));id=ids.get(name);return out;});
-   if(first)await runCase('JSON 同路径覆盖 / 下载 / SHA-256',async()=>{const out=await put(name,jsonFixture(2));if(id!==ids.get(name))throw err('overwrite_id_changed');return {...out,sameItem:true};});else add('JSON 覆盖','SKIP',{reason:'create_not_verified'});
+   const name=prefix+'-sync.json';
+   const first=await put(name,jsonFixture(1),'fetch','JSON 创建 / 下载 / SHA-256');
+   if(first&&!stop)await put(name,jsonFixture(2),'fetch','JSON 同路径覆盖 / 下载 / SHA-256',first.id);else add('JSON 覆盖','SKIP',{reason:'create_not_confirmed_or_stopped'});
    await fixture('TXT Unicode 原生 fetch', 'txt',txtFixture);
    await fixture('有效 EPUB 原生 fetch','epub',epub);
    await fixture('有效 ZIP 256 KiB XHR 对照','xhr-zip',()=>zipFixture(256*1024),'xhr');
